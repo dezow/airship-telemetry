@@ -1,0 +1,14 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.codex.aerotelemetry.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "DiagramDataPacketMixin",
+    "DiagramScreenMixin",
+    "MinecraftMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

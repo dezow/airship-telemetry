@@ -7,8 +7,9 @@
 
 # Local reverse-engineering and Minecraft installation material
 /inspect-jars/
-/client-force-bridge/
-/bridge-candidate/
+/client-force-bridge/build/
+/client-force-bridge/install-backups/
+/bridge-candidate/README-NON-INSTALLE.md
 
 # Machine-specific and legacy launchers are kept locally, not published
 /*.cmd
