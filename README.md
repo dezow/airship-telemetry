@@ -68,6 +68,17 @@ Variables d’environnement :
 
 Ne jamais commiter le jeton réel. Il doit vivre dans Coolify et sur la machine qui exécute le relais.
 
+Construction et exécution du conteneur :
+
+```bash
+docker build -t airship-telemetry:local .
+docker run --rm -p 3000:3000 \
+  -e TELEMETRY_INGEST_TOKEN='remplacer-par-un-secret-long' \
+  airship-telemetry:local
+```
+
+Le processus Java s’exécute avec un utilisateur non privilégié. Le port `3000` est interne au conteneur ; Traefik est chargé de publier HTTPS.
+
 Relais vers le site public :
 
 ```powershell
