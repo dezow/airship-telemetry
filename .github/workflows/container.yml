@@ -1,0 +1,67 @@
+name: Container
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-test-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build --tag airship-telemetry:ci .
+
+      - name: Smoke test container
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --detach --name airship-telemetry-ci \
+            --publish 127.0.0.1:3000:3000 \
+            --env TELEMETRY_INGEST_TOKEN=ci-only-token-not-a-secret \
+            airship-telemetry:ci
+          trap 'docker logs airship-telemetry-ci; docker rm --force airship-telemetry-ci' EXIT
+
+          for attempt in {1..30}; do
+            if curl --fail --silent --show-error http://127.0.0.1:3000/health; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo 'Container health check timed out.' >&2
+              exit 1
+            fi
+            sleep 1
+          done
+
+          curl --fail --silent --show-error \
+            --request POST \
+            --header 'Content-Type: application/json' \
+            --header 'X-Telemetry-Token: ci-only-token-not-a-secret' \
+            --data '{"source_id":"github-actions"}' \
+            http://127.0.0.1:3000/ingest
+          curl --fail --silent --show-error http://127.0.0.1:3000/api/latest \
+            | grep --fixed-strings '"source_id":"github-actions"'
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+
+      - name: Publish immutable and latest tags
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          immutable_tag="sha-${GITHUB_SHA::12}"
+          docker tag airship-telemetry:ci "$image:$immutable_tag"
+          docker tag airship-telemetry:ci "$image:latest"
+          docker push "$image:$immutable_tag"
+          docker push "$image:latest"
