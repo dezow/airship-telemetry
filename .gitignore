@@ -1,0 +1,27 @@
+# Runtime data and compiled artifacts
+/data/
+/build/
+*.class
+*.jar
+*.log
+
+# Local reverse-engineering and Minecraft installation material
+/inspect-jars/
+/client-force-bridge/
+/bridge-candidate/
+
+# Machine-specific and legacy launchers are kept locally, not published
+/*.cmd
+/*.ps1
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
+.env.*
+!.env.example
+/.ssh/
