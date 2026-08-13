@@ -79,6 +79,11 @@ docker run --rm -p 3000:3000 \
 
 Le processus Java s’exécute avec un utilisateur non privilégié. Le port `3000` est interne au conteneur ; Traefik est chargé de publier HTTPS.
 
+Chaque push sur `main` construit et teste le conteneur dans GitHub Actions, puis publie :
+
+- `ghcr.io/dezow/airship-telemetry:latest` ;
+- `ghcr.io/dezow/airship-telemetry:sha-<commit>` pour les déploiements et retours arrière reproductibles.
+
 Relais vers le site public :
 
 ```powershell
