@@ -4,12 +4,13 @@ license = "MIT"
 
 [[mods]]
 modId = "aero_telemetry_client"
-version = "0.5.0"
+version = "0.6.0"
 displayName = "Aero Telemetry Client Bridge"
 authors = "Codex"
 description = '''
 Expose au script local de télémétrie deux diagrammes Simulated, leurs poses 6D,
 leur mouvement relatif et les fusionne sans perdre l'origine des forces.
+Expose aussi, à faible fréquence, les animaux et mobs déjà chargés côté client.
 '''
 
 [[dependencies."aero_telemetry_client"]]

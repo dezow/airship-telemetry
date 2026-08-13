@@ -103,6 +103,17 @@ Le relais refuse d’envoyer un jeton vers un endpoint distant non chiffré.
 - `GET /api/history` — historique en mémoire ;
 - `POST /ingest` — ingestion JSON authentifiée en production.
 
+## Journaux locaux
+
+Chaque démarrage crée `data/telemetry-AAAAMMJJ-HHMMSS.jsonl.gz`. Il s'agit du
+même flux JSONL complet, compressé sans perte en continu : une ligne décompressée
+correspond toujours à un échantillon. Cette représentation évite de dupliquer en
+clair, plusieurs fois par seconde, les grilles de terrain et bilans de forces très
+répétitifs.
+
+PowerShell peut relire un journal avec `System.IO.Compression.GZipStream`; les
+outils usuels `gzip -dc` et 7-Zip savent également l'extraire.
+
 ## Confidentialité et charge
 
 La télémétrie brute peut contenir les coordonnées mondiales Minecraft et les identifiants des sous-structures. Un dashboard public rend ces données consultables via l’API. Avant une diffusion large, prévoir une vue publique expurgée si ces informations doivent rester privées.

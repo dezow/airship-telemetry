@@ -3,6 +3,9 @@ import com.sun.net.httpserver.HttpServer;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.BufferedWriter;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -24,6 +27,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPOutputStream;
 import java.security.MessageDigest;
 
 public final class TelemetryServer {
@@ -58,9 +62,9 @@ public final class TelemetryServer {
         Path dashboard = root.resolve("dashboard.html");
         Path dataDirectory = root.resolve("data");
         Files.createDirectories(dataDirectory);
-        Path sessionLog = dataDirectory.resolve("telemetry-" +
+        SessionLog sessionLog = new SessionLog(dataDirectory.resolve("telemetry-" +
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneId.systemDefault()).format(Instant.now()) +
-            ".jsonl");
+            ".jsonl.gz"));
         ScheduledExecutorService inboxWatcher = args.length > 1
             ? startInboxWatcher(Path.of(args[1]).toAbsolutePath(), sessionLog)
             : null;
@@ -92,13 +96,18 @@ public final class TelemetryServer {
             System.out.println("\nArrêt du serveur de télémétrie.");
             if (inboxWatcher != null) inboxWatcher.shutdownNow();
             server.stop(0);
+            try {
+                sessionLog.close();
+            } catch (IOException error) {
+                System.err.println("Fermeture du journal impossible : " + error.getMessage());
+            }
         }));
 
         server.start();
         String url = "http://" + bindAddress + ":" + port + "/";
         System.out.println("Télémétrie Minecraft prête : " + url);
         System.out.println("Réception JSON : POST " + url + "ingest");
-        System.out.println("Journal brut   : " + sessionLog);
+        System.out.println("Journal compressé : " + sessionLog.path());
         if (args.length > 1) System.out.println("Fichier surveillé : " + Path.of(args[1]).toAbsolutePath());
         System.out.println("Ctrl+C pour arrêter. En attente du pont Minecraft…\n");
     }
@@ -120,7 +129,7 @@ public final class TelemetryServer {
         exchange.close();
     }
 
-    private static void ingest(HttpExchange exchange, Path sessionLog, String expectedToken) throws IOException {
+    private static void ingest(HttpExchange exchange, SessionLog sessionLog, String expectedToken) throws IOException {
         if (!"POST".equals(exchange.getRequestMethod())) {
             sendJson(exchange, 405, "{\"error\":\"method_not_allowed\"}");
             return;
@@ -145,7 +154,7 @@ public final class TelemetryServer {
         sendJson(exchange, 202, "{\"accepted\":true,\"sample\":" + SAMPLE_COUNT.get() + "}");
     }
 
-    private static void acceptSample(String json, Path sessionLog) throws IOException {
+    private static void acceptSample(String json, SessionLog sessionLog) throws IOException {
         LATEST.set(json);
         long count = SAMPLE_COUNT.incrementAndGet();
         synchronized (HISTORY_LOCK) {
@@ -154,8 +163,7 @@ public final class TelemetryServer {
                 HISTORY.removeFirst();
             }
         }
-        Files.writeString(sessionLog, json.replace("\r", "").replace("\n", "") + System.lineSeparator(),
-            StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        sessionLog.append(json);
 
         String pitch = findNumber(json, "pitch_deg");
         String roll = findNumber(json, "roll_deg");
@@ -165,7 +173,7 @@ public final class TelemetryServer {
             CLOCK.format(Instant.now()), count, pitch, roll, gantry, mass);
     }
 
-    private static ScheduledExecutorService startInboxWatcher(Path inbox, Path sessionLog) {
+    private static ScheduledExecutorService startInboxWatcher(Path inbox, SessionLog sessionLog) {
         ScheduledExecutorService watcher = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "telemetry-inbox-watcher");
             thread.setDaemon(true);
@@ -186,6 +194,44 @@ public final class TelemetryServer {
             }
         }, 0, 100, TimeUnit.MILLISECONDS);
         return watcher;
+    }
+
+    /**
+     * Flux GZIP unique par session. Chaque ligne reste un objet JSON complet : la
+     * compression est strictement sans perte et le fichier se lit comme un JSONL
+     * ordinaire après décompression. Le mode syncFlush garde le journal exploitable
+     * pendant que Minecraft tourne, sans attendre l'arrêt du serveur.
+     */
+    private static final class SessionLog implements AutoCloseable {
+        private final Path path;
+        private final BufferedWriter writer;
+
+        private SessionLog(Path path) throws IOException {
+            this.path = path;
+            OutputStream file = Files.newOutputStream(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+            GZIPOutputStream gzip = new GZIPOutputStream(file, 65_536, true);
+            this.writer = new BufferedWriter(new OutputStreamWriter(gzip, StandardCharsets.UTF_8), 65_536);
+        }
+
+        private Path path() {
+            return path;
+        }
+
+        private synchronized void append(String json) throws IOException {
+            writer.write(json.replace("\r", "").replace("\n", ""));
+            writer.newLine();
+            writer.flush();
+        }
+
+        @Override
+        public synchronized void close() throws IOException {
+            writer.close();
+        }
+
+        @Override
+        public String toString() {
+            return path.toString();
+        }
     }
 
     private static byte[] readLimited(InputStream input, int limit) throws IOException {

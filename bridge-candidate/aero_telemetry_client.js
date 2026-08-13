@@ -4,7 +4,12 @@
 const SubLevelContainer = Java.loadClass('dev.ryanhcode.sable.api.sublevel.SubLevelContainer')
 const KubeJSPaths = Java.loadClass('dev.latvian.mods.kubejs.KubeJSPaths')
 const Vector3d = Java.loadClass('org.joml.Vector3d')
+const HeightmapTypes = Java.tryLoadClass('net.minecraft.world.level.levelgen.Heightmap$Types')
+const ChunkPos = Java.tryLoadClass('net.minecraft.world.level.ChunkPos')
+const AeroTelemetryBlockPos = Java.tryLoadClass('net.minecraft.core.BlockPos')
+const JMChunkCache = Java.tryLoadClass('journeymap.common.chunk.JMChunkCache')
 const ForceSnapshotBridge = Java.tryLoadClass('dev.codex.aerotelemetry.ForceSnapshotBridge')
+const AeroTelemetryEnvironmentBridge = Java.tryLoadClass('dev.codex.aerotelemetry.EnvironmentSnapshotBridge')
 
 const OUTPUT_PATH = KubeJSPaths.DATA.resolve('aero_telemetry_latest.json')
 const RAD_TO_DEG = 180 / Math.PI
@@ -19,6 +24,137 @@ let selectedSubLevelId = null
 let bridgeReadErrorReported = false
 let gantryZeroBlocks = null
 let previousGantrySample = null
+let environmentTick = 0
+let environmentState = null
+
+function classifySurface(block) {
+  var name = String(block || '').toLowerCase()
+  if (!name || name.indexOf('air') >= 0) return ' '
+  if (name.indexOf('water') >= 0) return 'w'
+  if (name.indexOf('lava') >= 0) return 'l'
+  if (name.indexOf('leaves') >= 0 || name.indexOf('log') >= 0 || name.indexOf('wood') >= 0 || name.indexOf('stem') >= 0) return 't'
+  if (name.indexOf('snow') >= 0 || name.indexOf('ice') >= 0) return 's'
+  if (name.indexOf('grass') >= 0 || name.indexOf('fern') >= 0 || name.indexOf('flower') >= 0 || name.indexOf('vine') >= 0 || name.indexOf('mushroom') >= 0 || name.indexOf('crop') >= 0 || name.indexOf('cactus') >= 0 || name.indexOf('bush') >= 0) return 'v'
+  if (name.indexOf('stone') >= 0 || name.indexOf('deepslate') >= 0 || name.indexOf('ore') >= 0 || name.indexOf('rock') >= 0 || name.indexOf('basalt') >= 0) return 'r'
+  if (name.indexOf('dirt') >= 0 || name.indexOf('sand') >= 0 || name.indexOf('mud') >= 0 || name.indexOf('clay') >= 0 || name.indexOf('gravel') >= 0) return 'g'
+  return 'o'
+}
+
+function captureEntities(position, radius) {
+  if (!AeroTelemetryEnvironmentBridge) return []
+  try {
+    var snapshot = JSON.parse(String(AeroTelemetryEnvironmentBridge.getLatestEntitiesJson() || '{}'))
+    var entities = Array.isArray(snapshot.entities) ? snapshot.entities : []
+    return entities.filter(function(entity) {
+      var x = Number(entity.x)
+      var y = Number(entity.y)
+      var z = Number(entity.z)
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false
+      var dx = x - Number(position.x)
+      var dz = z - Number(position.z)
+      return dx * dx + dz * dz <= radius * radius
+    })
+  } catch (ignored) {
+    return []
+  }
+}
+
+function captureEnvironment(client, position) {
+  if (!HeightmapTypes) return { source: 'heightmap_class_unavailable' }
+  environmentTick++
+  // 512 x 512 blocs, avec le meme volume de 33 x 33 mesures que la
+  // grille precedente : zone doublee sans alourdir chaque echantillon.
+  var step = 16
+  var radius = 256
+  var size = radius * 2 / step + 1
+  var originX = Math.floor(Number(position.x) / step) * step - radius
+  var originZ = Math.floor(Number(position.z) / step) * step - radius
+  if (environmentState && environmentState.terrain) {
+    var sampledCenterX = Number(environmentState.terrain.origin_x) + radius
+    var sampledCenterZ = Number(environmentState.terrain.origin_z) + radius
+    if (environmentTick % 10 === 0) environmentState.entities = captureEntities(position, radius)
+    if (Math.abs(Number(position.x) - sampledCenterX) < 128 &&
+        Math.abs(Number(position.z) - sampledCenterZ) < 128) return environmentState
+  }
+  var heights = []
+  var surfaceCodes = []
+  var missingColumns = 0
+  var journeyMapColumns = 0
+  var liveChunkColumns = 0
+  var terrainError = null
+  var snapshots = {}
+  for (var iz = 0; iz < size; iz++) {
+    for (var ix = 0; ix < size; ix++) {
+      var x = originX + ix * step
+      var z = originZ + iz * step
+      var height = null
+      var chunkX = Math.floor(x / 16)
+      var chunkZ = Math.floor(z / 16)
+      var localX = ((x % 16) + 16) % 16
+      var localZ = ((z % 16) + 16) % 16
+      try {
+        if (JMChunkCache && ChunkPos) {
+          var key = chunkX + ':' + chunkZ
+          if (!Object.prototype.hasOwnProperty.call(snapshots, key)) {
+            // Le cache est deja ouvert par JourneyMap. get() lit immediatement le
+            // snapshot disque, contrairement a getOrLoad() qui renvoie null tant
+            // que sa lecture asynchrone n'est pas terminee.
+            snapshots[key] = JMChunkCache.INSTANCE[
+              'get(net.minecraft.world.level.ChunkPos,net.minecraft.world.level.Level)'
+            ](new ChunkPos(chunkX, chunkZ), client.level)
+          }
+          var snapshot = snapshots[key]
+          if (snapshot) {
+            // Les snapshots JourneyMap persistent WORLD_SURFACE. Les autres
+            // variantes Minecraft ne sont pas serializees et renvoient minY.
+            height = snapshot.getHeight(HeightmapTypes.WORLD_SURFACE, localX, localZ)
+            var topBlock = height > snapshot.getMinBuildHeight()
+              ? snapshot.getBlockState(localX, height - 1, localZ).getBlock()
+              : null
+            surfaceCodes.push(classifySurface(topBlock))
+            journeyMapColumns++
+          }
+        }
+        if (height === null && client.level.hasChunk(chunkX, chunkZ)) {
+          var chunk = client.level.getChunk(chunkX, chunkZ)
+          height = chunk.getHeight(HeightmapTypes.MOTION_BLOCKING_NO_LEAVES, localX, localZ)
+          var liveTopBlock = height > client.level.getMinBuildHeight() && AeroTelemetryBlockPos
+            ? chunk.getBlockState(new AeroTelemetryBlockPos(x, height - 1, z)).getBlock()
+            : null
+          surfaceCodes.push(classifySurface(liveTopBlock))
+          liveChunkColumns++
+        }
+      } catch (error) {
+        if (terrainError === null) terrainError = String(error)
+        height = null
+      }
+      if (height === null) missingColumns++
+      if (surfaceCodes.length < heights.length + 1) surfaceCodes.push(' ')
+      heights.push(height)
+    }
+  }
+  var centerIndex = Math.floor(size / 2) * size + Math.floor(size / 2)
+  var centerHeight = heights[centerIndex]
+  var groundY = centerHeight === null ? null : Number(centerHeight)
+  environmentState = {
+    terrain: {
+      origin_x: originX, origin_z: originZ, step: step, radius: radius, size: size,
+      heights: heights, surface_codes: surfaceCodes.join(''), missing_columns: missingColumns,
+      journeymap_columns: journeyMapColumns, live_chunk_columns: liveChunkColumns,
+      error: terrainError
+    },
+    ground_y: Number.isFinite(groundY) ? groundY : null,
+    clearance_blocks: Number.isFinite(groundY) ? Number(position.y) - groundY : null,
+    entities: captureEntities(position, radius),
+    raining: Boolean(client.level.isRaining()),
+    rain_level: Number(client.level.getRainLevel(1)),
+    thunder_level: Number(client.level.getThunderLevel(1)),
+    day_time_ticks: Number(client.level.getDayTime()),
+    dimension: String(client.level.dimension),
+    source: journeyMapColumns > 0 ? 'journeymap_chunk_snapshots' : 'loaded_chunk_heightmaps'
+  }
+  return environmentState
+}
 
 function readForceSnapshot() {
   if (!ForceSnapshotBridge) return null
@@ -207,6 +343,7 @@ function captureTelemetry(event) {
     previousSample = current
     var forceSnapshot = readForceSnapshot()
     var gantryState = readGantryState(forceSnapshot, now)
+    var environment = captureEnvironment(client, current.position)
     var forceCaptureState = forceSnapshot
       ? (forceSnapshot.capture_mode === 'background_refresh' ? 'client_extension_background_refresh' : 'client_extension_open_diagram')
       : (ForceSnapshotBridge ? 'waiting_for_first_diagram_open' : 'client_extension_not_installed')
@@ -228,6 +365,7 @@ function captureTelemetry(event) {
       linear_acceleration_blocks_s2: linearAcceleration,
       angular_acceleration_rad_s2: angularAcceleration,
       gantry: gantryState,
+      environment: environment,
       physics: {
         mass_kg: forceSnapshot ? forceSnapshot.mass_kg : null,
         force_component_count: forceSnapshot ? forceSnapshot.component_count : 0,
@@ -249,6 +387,7 @@ function captureTelemetry(event) {
         angular_acceleration: 'finite_difference_of_angular_velocity',
         center_of_mass: 'client_pose_rotation_point',
         gantry: gantryState.source,
+        environment: 'journeymap_world_surface_and_client_bridge_entities_33x33_step16_radius256',
         forces: forceCaptureState,
         mass: forceCaptureState
       }
